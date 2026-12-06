@@ -304,6 +304,12 @@ static void _kqueue_close_atfork_cb(int kqfd, void* kqptr, void* private)
     // Mutexes are not valid after a fork, reset it to unlocked state
     tracing_mutex_init(&kq->kq_mtx, NULL);
 
+    // The kernel objects backing the kqueue are shared with the parent,
+    // which keeps using them. Detach from them before the teardown below,
+    // so that it releases only the child's copies.
+    if (kqops.kqueue_atfork != NULL)
+        kqops.kqueue_atfork(kq);
+
     kqueue_delref(kq);
 }
 

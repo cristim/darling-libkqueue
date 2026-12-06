@@ -106,6 +106,7 @@ void    linux_eventfd_close(struct eventfd *);
 int     linux_eventfd_raise(struct eventfd *);
 int     linux_eventfd_lower(struct eventfd *);
 int     linux_eventfd_descriptor(struct eventfd *);
+void    linux_kqueue_atfork(struct kqueue *);
 
 /* utility functions */
 
