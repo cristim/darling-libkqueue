@@ -19,6 +19,7 @@
 #include <sys/ioctl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
@@ -33,6 +34,8 @@
 #include <darling/emulation/linux_premigration/ext/for-libkqueue.h>
 
 #include "private.h"
+
+ssize_t __sendto_nocancel(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
 
 /*
  * Capacity of a pipe's buffer. Darwin's fcntl(2) has no command to query or
@@ -83,6 +86,30 @@ write_space_avail(int fd)
     return (sndbuf > queued) ? (sndbuf - queued) : 0;
 }
 
+/*
+ * Whether nothing written to fd can be read anymore: its write side was shut
+ * down, or it is a pipe without readers. epoll reports the first only as
+ * writable and the second as an error. A send of no bytes puts nothing in a
+ * stream, but it fails after the shutdown.
+ */
+static bool
+write_side_closed(int fd, uint32_t events)
+{
+    struct stat sb;
+    int type = 0;
+    socklen_t sl = sizeof(type);
+
+    if (fstat(fd, &sb) < 0)
+        return (false);
+    if (S_ISFIFO(sb.st_mode))
+        return (events & EPOLLERR);
+    /* With an error pending, the send would take it from the program. */
+    if (!S_ISSOCK(sb.st_mode) || (events & EPOLLERR)
+            || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &sl) < 0 || type != SOCK_STREAM)
+        return (false);
+    return (__sendto_nocancel(fd, "", 0, MSG_DONTWAIT | MSG_NOSIGNAL, NULL, 0) < 0 && errno == EPIPE);
+}
+
 int
 evfilt_socket_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
 {
@@ -99,7 +126,12 @@ evfilt_socket_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
 #endif
     if (ev->events & EPOLLERR)
         dst->fflags = 1; /* FIXME: Return the actual socket error */
-          
+    if (!(dst->flags & EV_EOF) && !(src->kn_flags & KNFL_REGULAR_FILE)
+            && write_side_closed(src->kdata.kn_dupfd, ev->events)) {
+        dst->flags |= EV_EOF;
+        dst->fflags = 0;
+    }
+
     /* On return, data contains the space remaining in the write buffer. */
     dst->data = write_space_avail(dst->ident);
 
